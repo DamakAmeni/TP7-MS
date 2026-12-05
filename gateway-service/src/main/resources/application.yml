@@ -8,6 +8,7 @@ spring:
     gateway:
       server:
         webflux:
+          trusted-proxies: '127[.]0[.]0[.]1|0:0:0:0:0:0:0:1'
           # Le prefixe est pose a la main plus bas (discovery.locator.filters)
           x-forwarded:
             prefix-enabled: false
