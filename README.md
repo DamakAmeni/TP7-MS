@@ -1,9 +1,70 @@
-# TP6 gRPC : Microservices « Calculatrice » avec gRPC et Protocol Buffers
+<div align="center">
 
-- **Matière** : Architecture MicroServices (MPSRCC1), Faculté des Sciences de Sfax
-- **Travail en binôme** : Ameni Damak et Nour Chtourou
-- **Versions** : Spring Boot 4.0.9, Spring Cloud 2025.1.4, Spring gRPC 1.0.3, Protobuf 4.33.4, gRPC Java 1.77.1
-- Le README du TP5 est conservé dans `README-TP5.md`.
+# TP6 : gRPC et Protocol Buffers
+
+### Microservices « Calculatrice »
+
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.9-6DB33F?logo=springboot&logoColor=white)
+![Spring Cloud](https://img.shields.io/badge/Spring%20Cloud-2025.1.4-6DB33F?logo=spring&logoColor=white)
+![Spring gRPC](https://img.shields.io/badge/Spring%20gRPC-1.0.3-6DB33F)
+![gRPC](https://img.shields.io/badge/gRPC%20Java-1.77.1-244C5A?logo=grpc&logoColor=white)
+![Protobuf](https://img.shields.io/badge/Protobuf-4.33.4-4285F4)
+
+**Architecture MicroServices (MPSRCC1) · Faculté des Sciences de Sfax**
+
+**Travail en binôme : Ameni Damak et Nour Chtourou**
+
+</div>
+
+> Ce TP remplace l'appel HTTP interne `historique-service` → `calcul-service` (OpenFeign, TP4) par un appel **gRPC** décrit par un contrat **Protocol Buffers**. L'API REST vue par le client ne change pas. Le README du TP5 est conservé dans `README-TP5.md`.
+
+## Sommaire
+
+1. [Vue d'ensemble](#vue-densemble)
+2. [Livrables](#livrables)
+3. [Partie A : Questions de conception](#partie-a--questions-de-conception-a4)
+4. [Partie B : Le contrat `calcul.proto`](#partie-b--le-contrat-calculproto)
+5. [Partie C : calcul-service, serveur gRPC](#partie-c--calcul-service-devient-un-serveur-grpc)
+6. [Partie D : historique-service, client gRPC](#partie-d--historique-service-appelle-calcul-service-en-grpc)
+7. [Partie E : passerelle et dépôt de configuration](#partie-e--passerelle-et-dépôt-de-configuration)
+8. [Questions de synthèse](#questions-de-synthèse)
+9. [Annexes](#annexe--sortie-des-tests)
+
+---
+
+## Vue d'ensemble
+
+```mermaid
+flowchart LR
+    C(["Client<br/>Swagger UI · Postman"]) -->|"HTTP / JSON"| G["gateway-service<br/>8888"]
+    G -->|"HTTP · lb://"| H["historique-service<br/>8082"]
+    H -->|"gRPC · Protobuf · HTTP/2"| A["calcul-service n°1<br/>REST 8081 · gRPC 9091"]
+    H -->|"gRPC · Protobuf · HTTP/2"| B["calcul-service n°2<br/>REST 8083 · gRPC 9093"]
+    E[("eureka-service<br/>8761")] -. "annuaire + métadonnée grpc.port" .- H
+    K["config-service<br/>9999"] -. "configuration Git" .- A
+    K -.- B
+    K -.- H
+```
+
+| Service | Port(s) | Rôle |
+|---|---|---|
+| `eureka-service` | 8761 | Annuaire des services (publie aussi `grpc.port`) |
+| `config-service` | 9999 | Configuration centralisée (dépôt Git) |
+| `gateway-service` | 8888 | Passerelle HTTP (inchangée) |
+| `calcul-service` n°1 | REST 8081 · **gRPC 9091** | Calculatrice, serveur gRPC |
+| `calcul-service` n°2 | REST 8083 · **gRPC 9093** | Seconde instance |
+| `historique-service` | 8082 | Historique des opérations, client gRPC |
+
+**Résultats en un coup d'œil**
+
+| Vérification | Résultat |
+|---|---|
+| Compilation Maven avec génération Protobuf | `BUILD SUCCESS` |
+| Sept requêtes gRPC de C.5 (grpcurl) | 7 sur 7 conformes à l'énoncé |
+| Huit requêtes de D.4 via `historique-service` | Statuts et réponses conformes |
+| Répartition des appels entre les deux instances | Alternance 8081 / 8083 visible dans les traces |
+| Passerelle (E.1) | Aucun changement pour le client |
+| Changement de la limite par `POST /actuator/refresh` (E.2) | Appliqué sans redémarrage, puis remise à 2000 |
 
 ## Livrables
 
@@ -11,7 +72,6 @@
 - Archive `calculatrice-config-repo.zip` : dépôt de configuration avec son dossier `.git`, contenant les commits du TP6.
 - Captures dans `captures/tp6/`.
 
-**Ports** : eureka-service 8761, config-service 9999, gateway-service 8888, calcul-service instance 1 : REST 8081 / gRPC 9091, calcul-service instance 2 : REST 8083 / gRPC 9093, historique-service 8082.
 
 Sortie de `git --no-pager log --oneline` dans `calculatrice-config-repo` :
 
@@ -74,16 +134,25 @@ Liste des méthodes obtenue par réflexion :
 
 ![Réflexion gRPC dans Postman](captures/tp6/06-postman-reflexion.png)
 
-| N° | Adresse | Message envoyé | Statut gRPC | Réponse |
+| N° | Adresse | Message envoyé | Statut gRPC | Réponse obtenue |
 |---|---|---|---|---|
 | 1 | localhost:9091 | `{"operateur":"somme","a":8,"b":2}` | 0 OK | `resultat` 10, `port` 8081 |
+| 2 | localhost:9093 | `{"operateur":"produit","a":6,"b":7}` | 0 OK | `resultat` 42, `port` 8083 |
+| 3 | localhost:9091 | `{"operateur":"division","a":7,"b":2}` | 0 OK | `resultat` 3.5, `port` 8081 |
 | 4 | localhost:9091 | `{"operateur":"division","a":7,"b":0}` | 3 INVALID_ARGUMENT | `Erreur : Division par 0 impossible` |
+| 5 | localhost:9091 | `{"operateur":"racine","a":9,"b":0}` | 3 INVALID_ARGUMENT | `Erreur : Operateur inconnu : racine` |
+| 6 | localhost:9091 | `{"operateur":"somme","a":5000,"b":1}` | 3 INVALID_ARGUMENT | `Erreur : operande hors limite (max 2000)` |
+| 7 | localhost:9091 | `{"operateur":"somme"}` | 0 OK | `a` 0, `b` 0, `resultat` 0, `port` 8081 |
+
+Le test 7 montre les valeurs par défaut de Protobuf : un champ absent du message est lu comme 0 (ou comme la chaîne vide), il n'y a pas d'erreur.
+
+Captures Postman des requêtes n° 1 et n° 4 :
 
 ![C.5 n°1](captures/tp6/07-c5-1.png)
 
 ![C.5 n°4](captures/tp6/10-c5-4.png)
 
-Les autres requêtes du tableau (n° 2, 3, 5, 6 et 7) n'ont pas été rejouées pour ce rendu.
+Les sept requêtes ont été rejouées en ligne de commande avec `grpcurl` (même serveur, schéma obtenu par réflexion gRPC) : la sortie complète figure dans l'annexe C.5 en fin de document.
 
 **Question C.1.** Les deux classes partagent la logique métier : toutes deux délèguent à `Calculatrice`. Elles se distinguent par le format (HTTP avec texte pour `CalculController`, Protobuf binaire sur HTTP/2 pour `CalculGrpcService`), par la façon de signaler les erreurs (code 400 et texte, ou statut gRPC) et par l'outil de test (Swagger UI, ou Postman). Le calcul n'est écrit qu'une fois, dans `Calculatrice`, pour ne le corriger qu'à un seul endroit. La vérification de la limite et le choix de l'opérateur, aujourd'hui écrits deux fois, devraient aussi être déplacés dans la couche métier (dans `Calculatrice` ou une classe de service commune) appelée par les deux.
 
@@ -138,7 +207,8 @@ Les statuts obtenus immédiatement après l'arrêt de l'instance 8083, puis apr�
 
 ![D.5 : statuts pendant et après l'arrêt](captures/tp6/24-d5-statuts.png)
 
-Résultat observé : les quatre requêtes envoyées immédiatement après l'arrêt, puis les quatre envoyées 40 secondes plus tard, ont toutes répondu 201 ; aucun 503 n'a été obtenu. Le 503 attendu (`UNAVAILABLE`) se produit quand la copie locale de l'annuaire d'`historique-service` contient encore l'instance arrêtée et que le tour de rôle la choisit. Avec les intervalles de 5 secondes du dépôt de configuration (`registry-fetch-interval-seconds=5`) et l'arrêt propre de l'instance, qui se désinscrit d'Eureka, cette fenêtre est très courte et n'a pas été observée ici. Une fois l'instance retirée de la liste, `getInstances` ne retourne plus que 8081. Après la relance de 8083, Eureka publie de nouveau les deux ports gRPC (9091 et 9093), et le canal existant se reconnecte tout seul.
+> [!NOTE]
+> **Résultat observé** : les quatre requêtes envoyées immédiatement après l'arrêt, puis les quatre envoyées 40 secondes plus tard, ont toutes répondu 201 ; aucun 503 n'a été obtenu. Le 503 attendu (`UNAVAILABLE`) se produit quand la copie locale de l'annuaire d'`historique-service` contient encore l'instance arrêtée et que le tour de rôle la choisit. Avec les intervalles de 5 secondes du dépôt de configuration (`registry-fetch-interval-seconds=5`) et l'arrêt propre de l'instance, qui se désinscrit d'Eureka, cette fenêtre est très courte et n'a pas été observée ici. Une fois l'instance retirée de la liste, `getInstances` ne retourne plus que 8081. Après la relance de 8083, Eureka publie de nouveau les deux ports gRPC (9091 et 9093), et le canal existant se reconnecte tout seul.
 
 ---
 
@@ -198,6 +268,9 @@ Si l'on ne devait en garder que deux : REST direct (pour les clients extérieurs
 ---
 
 ## Annexe : sortie des tests
+
+<details>
+<summary><b>Afficher la sortie complète (D.4, D.5, E.1, E.2)</b></summary>
 
 ```
 ### Remise a zero de historique-service
@@ -297,4 +370,60 @@ ab7e6c4 Test E.3 : deuxieme message
 
 ### FIN DES TESTS
 ```
+
+</details>
+
+## Annexe C.5 : sortie de grpcurl
+
+<details>
+<summary><b>Afficher la sortie des sept tests</b></summary>
+
+```
+--- Test 1 : localhost:9091 {"operateur":"somme","a":8,"b":2}
+{
+  "operateur": "somme",
+  "a": 8,
+  "b": 2,
+  "resultat": 10,
+  "port": 8081
+}
+--- Test 2 : localhost:9093 {"operateur":"produit","a":6,"b":7}
+{
+  "operateur": "produit",
+  "a": 6,
+  "b": 7,
+  "resultat": 42,
+  "port": 8083
+}
+--- Test 3 : localhost:9091 {"operateur":"division","a":7,"b":2}
+{
+  "operateur": "division",
+  "a": 7,
+  "b": 2,
+  "resultat": 3.5,
+  "port": 8081
+}
+--- Test 4 : localhost:9091 {"operateur":"division","a":7,"b":0}
+ERROR:
+  Code: InvalidArgument
+  Message: Erreur : Division par 0 impossible
+--- Test 5 : localhost:9091 {"operateur":"racine","a":9,"b":0}
+ERROR:
+  Code: InvalidArgument
+  Message: Erreur : Operateur inconnu : racine
+--- Test 6 : localhost:9091 {"operateur":"somme","a":5000,"b":1}
+ERROR:
+  Code: InvalidArgument
+  Message: Erreur : operande hors limite (max 2000)
+--- Test 7 : localhost:9091 {"operateur":"somme"}
+{
+  "operateur": "somme",
+  "a": 0,
+  "b": 0,
+  "resultat": 0,
+  "port": 8081
+}
+```
+
+</details>
 
