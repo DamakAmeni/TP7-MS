@@ -1,308 +1,300 @@
-# TP5 Spring Cloud : Configuration centralisée de la « Calculatrice » avec Spring Cloud Config
+# TP6 gRPC : Microservices « Calculatrice » avec gRPC et Protocol Buffers
 
 - **Matière** : Architecture MicroServices (MPSRCC1), Faculté des Sciences de Sfax
 - **Auteur** : Chtourou Nour & Damak Ameni
-- **Versions** : Spring Boot 4.0.9, Spring Cloud 2025.1.5
+- **Versions** : Spring Boot 4.0.9, Spring Cloud 2025.1.4, Spring gRPC 1.0.3, Protobuf 4.33.4, gRPC Java 1.77.1
+- Le README du TP5 est conservé dans `README-TP5.md`.
 
 ## Livrables
 
-- Projet `calculatrice-spring-cloud` : pom racine et 5 modules (`eureka-service`, `config-service`, `calcul-service`, `historique-service`, `gateway-service`).
-- Dépôt de configuration `calculatrice-config-repo`, fourni sous forme d'archive `.zip` incluant `.git`.
-- Dépôt de configuration situé dans `C:\Architecture micro-services\TP5-MS\calculatrice-config-repo`. Le chemin contient un espace : dans `config-service`, il est écrit `file:///C:/Architecture%20micro-services/TP5-MS/calculatrice-config-repo`.
+- Projet `calculatrice-spring-cloud` : pom racine et 5 modules. `calcul-service` et `historique-service` contiennent chacun `src/main/proto/calcul.proto` et un `pom.xml` modifié (le dossier `target/`, donc le code généré, n'est pas versionné).
+- Archive `calculatrice-config-repo.zip` : dépôt de configuration avec son dossier `.git`, contenant les commits du TP6.
+- Captures dans `captures/tp6/`.
 
-**Ports** : eureka-service 8761, config-service 9999, gateway-service 8888, calcul-service 8081 (profil dev) et 8083 (profil prod), historique-service 8082 (profil dev).
+**Ports** : eureka-service 8761, config-service 9999, gateway-service 8888, calcul-service instance 1 : REST 8081 / gRPC 9091, calcul-service instance 2 : REST 8083 / gRPC 9093, historique-service 8082.
 
----
-
-## Partie B : Dépôt Git de configuration
-
-Sept fichiers de propriétés (`application.properties`, `calcul-service[-dev|-prod].properties`, `historique-service[-dev|-prod].properties`) et un `.gitignore` (qui exclut `.idea/`).
-
-Sortie de `git --no-pager log --oneline` :
+Sortie de `git --no-pager log --oneline` dans `calculatrice-config-repo` :
 
 ```
-ab7e6c4 (HEAD -> master) Test E.3 : deuxieme message
+db682c7 Limite de calcul-service remise a 2000
+2b276c0 Limite de calcul-service abaissee a 500
+de7924e Port gRPC de calcul-service publie dans Eureka
+06b412c TP6 : retour a la configuration par defaut
+ab7e6c4 Test E.3 : deuxieme message
 9b00716 Test E.3 : message modifie
 89f2672 Limite d'historique-service abaissee a 2, nom d'equipe modifie
 46ad67e Limite de calcul-service relevee a 2000
 49952bb Configuration initiale de la calculatrice
 ```
 
-Les commits correspondent à B.2 (`49952bb`), E.1 (`46ad67e`) et E.3 (`89f2672`, puis deux commits de test pour la question E.3).
-
-**Question B.1.** Les deux instances reçoivent la même ligne `eureka.instance.instance-id=${spring.application.name}:${server.port}`. Le serveur ne remplace pas les `${...}` : chaque microservice les résout localement. Elles déclarent donc `calcul-service:8081` et `calcul-service:8083`. `spring.application.name` vient du `application.properties` local, et `server.port` du fichier local (8081) ou de la ligne de commande `--server.port=8083` (priorité 1). Le tableau de bord Eureka affiche bien ces deux identifiants.
+Le premier commit du TP6 remet la configuration par défaut (`historique.max-operations=50`, message par défaut). Le second (C.3) publie le port gRPC dans Eureka : `eureka.instance.metadata-map.grpc.port=${spring.grpc.server.port}`. Les deux derniers commits de la partie E.2 abaissent puis remettent la limite à 2000.
 
 ---
 
-## Partie C : Serveur de configuration `config-service`
+## Partie A : Questions de conception (A.4)
 
-Module Spring Boot avec les dépendances Config Server, Eureka Discovery Client et Actuator, annoté `@EnableConfigServer`, port 9999.
-
-### C.5 : API REST du serveur (préfixe `http://localhost:9999`)
-
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `/calcul-service/default` | 200 | 2 sources (`calcul-service.properties`, `application.properties`), `calcul.max-operande` = 1000 |
-| 2 | `/calcul-service/dev` | 200 | 3 sources, `calcul-service-dev.properties` en tête (100), `profiles` = `["dev"]` |
-| 3 | `/calcul-service/prod` | 200 | `calcul-service-prod.properties` en tête (1000000) |
-| 4 | `/historique-service/dev` | 200 | `historique-service-dev.properties` en tête (`max-operations` = 3), puis `historique-service.properties` (50), puis `application.properties` |
-| 5 | `/application/default` | 200 | Une seule source : `application.properties` |
-| 6 | `/inconnu-service/default` | 200 | Même réponse que la 5, pas d'erreur 404 |
-| 7 | `/calcul-service-dev.properties` | 200 | Texte brut, propriétés fusionnées, `calcul.max-operande: 100` |
-| 8 | `/calcul-service/default/master` | 200 | Identique à la 1, avec `"label":"master"` |
-
-La valeur `version` de chaque réponse est l'identifiant du commit servi (`49952bb7...` au moment des tests).
-
-![Requête 2 : /calcul-service/dev](captures/capture1-config-dev.png)
-
-**Question C.1.** Le client retient **100**, la valeur de `calcul-service-dev.properties`. Le serveur renvoie les sources de la plus spécifique à la plus générale, et le client s'arrête à la première définition. C'est la priorité 2 du tableau A.2 (dépôt, fichier « service + profil »), qui l'emporte sur la priorité 3 (fichier « service » seul).
-
-**Question C.2.** Avantage : un nouveau service reçoit les propriétés communes sans fichier dédié. Inconvénient : si `spring.application.name` est mal orthographié (par exemple `calcul-servce`), le serveur répond 200 avec les seules propriétés communes, sans erreur. Le microservice démarre sans ses propriétés propres, et l'échec survient plus tard (`Could not resolve placeholder`), ou silencieusement avec des valeurs par défaut. Une faute de nom est donc difficile à détecter.
+1. **Quel fichier joue le rôle de contrat ?** Le fichier `calcul.proto`. Une incohérence est détectée à la **compilation** : si le code utilise une méthode ou un champ absent du contrat, les classes générées par `protoc` ne contiennent pas ce nom et `mvn compile` échoue. Au TP4, une faute dans `@GetMapping("/calcul/{operateur}")` n'apparaissait qu'à l'**exécution** (erreur 404).
+2. **Comment historique-service connaît-il le port gRPC ?** Chaque instance publie la métadonnée `grpc.port` dans Eureka (`eureka.instance.metadata-map.grpc.port=${spring.grpc.server.port}`), et `CalculGrpcClient` la lit avec `instance.getMetadata()`. Si on l'oubliait, le client prendrait la valeur de repli 9090 (défaut de Spring gRPC) : rien n'y écoute, l'appel échouerait en `UNAVAILABLE` et `OperationController` répondrait 503.
+3. **Un client REST est-il affecté ?** Non : l'API REST reste sur 8081 et 8083, gRPC est un deuxième port. C'est un avantage des microservices : le protocole interne peut évoluer sans que les clients extérieurs (Swagger, passerelle) s'en aperçoivent.
+4. **Le port gRPC peut-il être dans le dépôt Git ?** Non : sa valeur est différente pour chaque instance (comme `server.port`), alors que le dépôt est commun à toutes ; il reste donc dans le fichier local. La ligne qui publie ce port dans l'annuaire, elle, est identique pour toutes les instances (`${spring.grpc.server.port}` est résolu par chacune) : elle va dans le dépôt (voir C.3).
 
 ---
 
-## Partie D : Les clients `calcul-service` et `historique-service`
+## Partie B : Le contrat `calcul.proto`
 
-Ajouts : dépendances `spring-cloud-starter-config` et `spring-boot-starter-actuator`, `spring.config.import=optional:configserver:http://localhost:9999`, suppression des réglages `eureka.instance.*`, `registry-fetch-interval-seconds`, `loadbalancer.cache.ttl` et `forward-headers-strategy` des fichiers locaux (désormais reçus du dépôt). Lecture de la configuration par `@Value` dans un bean `@RefreshScope` (`ConfigController`, `CalculController`) dans `calcul-service`, et par `@ConfigurationProperties` (`HistoriqueParams`) dans `historique-service`.
+Le fichier `src/main/proto/calcul.proto` définit le service `calcul.Calcul` (méthode `Calculer`, plus la méthode `Table` ajoutée en E.3) et les messages `CalculRequest` et `CalculReponse`. Le plugin `protobuf-maven-plugin` (`io.github.ascopes`, 4.0.3) lance `protoc` à chaque compilation.
 
-### D.4 : calcul-service (instance 8081, profil default)
+**B.3 : compilation et code généré**
 
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET /calcul/config` | 200 | `service` calcul-service, `port` 8081, `profil` default, `maxOperande` 1000, message « Configuration par defaut (profil default) », `equipe` « Equipe Calculatrice - FSS » |
-| 2 | `GET /calcul/somme?a=2&b=3` | 200 | `5` |
-| 3 | `GET /calcul/somme?a=5000&b=1` | 400 | `Erreur : operande hors limite (max 1000)` |
-| 4 | `GET /calcul/produit?a=1000&b=1000` | 200 | `1000000` (la limite est inclusive) |
-| 5 | `GET /actuator/env/calcul.max-operande` | 200 | valeur 1000, source `configserver:...calcul-service.properties` |
-| 6 | `GET /actuator/env/eureka.instance.prefer-ip-address` | 200 | valeur `true`, source `configserver:...application.properties` |
+![Sortie de mvn clean compile](captures/tp6/01-mvn-clean-compile-protobuf.png)
 
-Seconde instance (port 8083, `--server.port=8083`) : `GET /calcul/config` renvoie 200 avec la même configuration, `port` 8083.
+![CalculGrpc.java ouvert sur CalculImplBase](captures/tp6/02-calculgrpc-intellij.png)
 
-**Question D.1.** Pour `server.port` et pour `spring.application.name`, la source n'est pas le serveur de configuration : c'est le fichier `application.properties` local de `calcul-service` (8081 et `calcul-service`), ou la ligne de commande pour le port de l'instance 8083.
+**Question B.1.** Si l'on renumérote `resultat` en 3 et `b` en 4 sans recompiler le client, le client déjà déployé continue d'interpréter le numéro 3 comme `b` (un entier) alors que le serveur y envoie un `double` : le type sur le fil ne correspond plus, la valeur est ignorée ou mal lue. Si l'on **renomme** `resultat` en `valeur` en gardant le numéro 4, rien ne change sur le réseau, car seul le numéro voyage, jamais le nom. Règle : on ne change jamais le numéro ni le type d'un champ déjà déployé ; on peut renommer un champ et en ajouter avec un nouveau numéro.
 
-**Question D.2.** Résultats de l'expérience, avec `config-service` arrêté :
-- L'instance 8083 déjà démarrée continue de calculer (`GET /calcul/somme?a=2&b=3` renvoie `5`).
-- Relance de l'instance 8081 **avec `optional:`** : le client tente plusieurs fois de joindre le serveur (`Fetching config from server at : http://localhost:9999`, puis `Exception on Url` et `Could not locate PropertySource`), mais ces échecs ne sont que des avertissements et le démarrage continue. L'erreur fatale arrive tard, à la création d'un bean : `PlaceholderResolutionException: Could not resolve placeholder 'calcul.max-operande'`.
-- Relance **sans `optional:`** : l'échec est immédiat, dans `ConfigServerConfigDataLoader`, avant la création des beans et avant Tomcat : `Caused by: java.net.ConnectException: Connection refused`.
-
-Le second message est plus clair : il désigne la vraie cause, un serveur de configuration injoignable. Le premier parle d'une propriété manquante et masque la cause. Conclusion : un microservice dépend de son serveur de configuration **au démarrage** (pas ensuite), et `optional:` repousse l'échec sans le supprimer.
-
-### D.5 : historique-service (port 8082, profil default)
-
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET /operations/config` | 200 | `maxOperations` 50, `profil` default, message « Configuration par defaut (profil default) », `equipe` « Equipe Calculatrice - FSS » |
-| 2 | `POST /operations` `{"operateur":"somme","a":8,"b":2}` | 201 | `{"id":1,"operateur":"somme","a":8,"b":2,"resultat":10}` |
-| 3 | `POST /operations` `{"operateur":"produit","a":5000,"b":2}` | 400 | `{"erreur":"Erreur : operande hors limite (max 1000)"}` |
-| 4 | `POST /operations` `{"operateur":"division","a":7,"b":0}` | 400 | `{"erreur":"Erreur : division par 0 impossible"}` |
-| 5 | `GET /operations` | 200 | Tableau avec la seule opération 1 |
-
-La requête 3 montre qu'une propriété du dépôt (`calcul.max-operande`) agit sur toute la chaîne `historique-service` → OpenFeign → `calcul-service`, sans qu'`historique-service` la connaisse.
-
-![POST produit 5000x2 : 400](captures/capture2-historique-400.png)
-
-### D.6 : à travers la passerelle (préfixe `http://localhost:8888`)
-
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET /calcul-service/calcul/config` (plusieurs fois) | 200 | `port` alterne entre 8081 et 8083, `maxOperande` 1000 |
-| 2 | `GET /historique-service/operations/config` | 200 | Même réponse que D.5, requête 1 |
-| 3 | `GET /config-service/calcul-service/default` | 200 | La réponse de C.5, requête 1 : la route dynamique transmet la requête au serveur de configuration |
-| 4 | `GET /actuator/gateway/routes` | 200 | 4 routes : CALCUL-SERVICE, GATEWAY-SERVICE, HISTORIQUE-SERVICE, CONFIG-SERVICE |
-
-![Tableau de bord Eureka](captures/capture3-eureka.png)
-
-**Question D.3.** Deux moyens d'empêcher n'importe quel client de la passerelle de lire la configuration :
-1. **Ne pas exposer `config-service` par la passerelle** : exclure ce service des routes dynamiques et le laisser accessible seulement sur le réseau interne, et protéger son API par une authentification (Spring Security).
-2. **Chiffrer les valeurs sensibles** avec Spring Cloud Config : le dépôt contient `{cipher}...` au lieu du secret en clair, et le serveur ne le déchiffre qu'au moment de le servir.
+**Question B.2.** Le risque est que les deux copies du `.proto` divergent : chaque module compile sans erreur, mais les deux services ne parlent plus la même langue, et l'erreur n'apparaît qu'à l'exécution. Organisation plus sûre : un module Maven `calcul-api` qui contient seulement le `.proto` et le plugin, et dont dépendent `calcul-service` et `historique-service` : le contrat n'existe alors qu'une fois.
 
 ---
 
-## Partie E : Modifier la configuration sans redémarrer
+## Partie C : calcul-service devient un serveur gRPC
 
-### E.1 : modification du dépôt (commit `46ad67e`, `calcul.max-operande=2000`)
+`CalculGrpcService` (annotée `@GrpcService`) étend `CalculGrpc.CalculImplBase` et délègue à `Calculatrice`. `CalculGrpcConfig` déclare un `GrpcExceptionHandler` qui traduit `ArithmeticException` et `IllegalArgumentException` en statut `INVALID_ARGUMENT`. Le port gRPC (`spring.grpc.server.port=9091`) est dans le fichier local ; la seconde instance reçoit `--server.port=8083 --spring.grpc.server.port=9093`.
 
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET :9999/calcul-service/default` | 200 | `calcul.max-operande` = 2000, `version` = `46ad67e6e6a4e...` (nouveau commit) |
-| 2 | `GET :8081/calcul/config` | 200 | `maxOperande` toujours 1000 : le microservice n'a pas été prévenu |
-| 3 | `GET :8081/calcul/somme?a=1500&b=1` | 400 | `Erreur : operande hors limite (max 1000)` |
+**C.4 : démarrage des six programmes** (deux instances de `calcul-service` : Tomcat et serveur gRPC)
 
-### E.2 : `POST /actuator/refresh`
+![Six programmes démarrés](captures/tp6/03-six-programmes-demarres.png)
 
-| Requête | Statut | Résultat observé |
-|---|---|---|
-| `POST :8081/actuator/refresh` | 200 | `["config.client.version","calcul.message","calcul.max-operande"]` |
-| `GET :8081/calcul/config` (après) | 200 | `maxOperande` = 2000, message « Limite relevee a 2000 (modification E.1) » |
-| `GET :8081/calcul/somme?a=1500&b=1` | 200 | `1501` |
-| `GET :8083/calcul/somme?a=1500&b=1` (instance non rafraîchie) | 400 | `Erreur : operande hors limite (max 1000)` |
-| `POST :8083/actuator/refresh` | 200 | mêmes clés |
-| `GET :8083/calcul/somme?a=1500&b=1` | 200 | `1501` |
+**Eureka : métadonnée `grpc.port` des deux instances** (`http://localhost:8761/eureka/apps/CALCUL-SERVICE`)
 
-Chaque instance doit être rafraîchie séparément.
+![Eureka avec grpc.port 9091 et 9093](captures/tp6/04-eureka-grpc-port.png)
 
-![POST /actuator/refresh puis GET /calcul/config](captures/capture4-refresh.png)
+### C.5 : tests avec Postman
 
-**Question E.1.** Le serveur de configuration n'a rien à recharger car il ne garde rien en mémoire : il relit le dépôt à chaque requête, et il est donc toujours à jour (en E.1, sa réponse montrait 2000 dès le commit). C'est le **client** qui a figé la valeur dans son environnement au démarrage ; le refresh lui fait redemander la configuration.
+Liste des méthodes obtenue par réflexion :
 
-### E.3 : `@ConfigurationProperties` contre `@Value`
+![Réflexion gRPC dans Postman](captures/tp6/06-postman-reflexion.png)
 
-Dépôt modifié (commit `89f2672`) : `historique.max-operations=2`, message modifié, et `calculatrice.equipe` modifiée.
-
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 0 | `POST :8082/actuator/refresh` | 200 | `["config.client.version","historique.max-operations","historique.message","calculatrice.equipe"]` |
-| 1 | `GET /operations/config` | 200 | `maxOperations` = 2, nouveau message, mais `equipe` = « Equipe Calculatrice - FSS » (ancienne valeur) |
-| 2 | `POST /operations` somme 1+1 | 201 | opération `id` 2 |
-| 3 | `POST /operations` somme 2+2 | 409 | `{"erreur":"Historique plein : 2 operations au maximum"}` |
-| 4 | `DELETE /operations/1` | 204 | opération 1 supprimée |
-| 5 | `POST /operations` somme 2+2 | 201 | acceptée (`id` 3) |
-
-Rafraîchissement de `calcul-service` : `POST /actuator/refresh` sur 8081 puis 8083 renvoie `["config.client.version","calculatrice.equipe"]` ; `GET /calcul/config` affiche ensuite `equipe` = « Equipe Calculatrice - FSS (modification E.3) » sur les deux instances, car `ConfigController` est en `@RefreshScope`.
-
-**Question E.2.**
-
-| Élément | Après un refresh |
-|---|---|
-| `@Value` dans un bean `@RefreshScope` | relu : le bean est détruit puis recréé (`equipe` mise à jour dans `calcul-service`) |
-| `@Value` dans un bean ordinaire | non relu : `equipe` est restée l'ancienne dans `historique-service` |
-| Attribut d'un bean `@ConfigurationProperties` | re-lié automatiquement par les setters (`maxOperations` est passé à 2) |
-
-Règle de conception : pour une configuration modifiable à chaud, on utilise un bean `@ConfigurationProperties` (avec setters, donc pas un `record`) ou un bean `@RefreshScope`, et on évite les `@Value` dans des beans ordinaires.
-
-**Question E.3.** Expérience sur `calcul.message` :
-
-| Étape | `calcul.message` sur 9999 | `version` | Refresh sur 8081 | `message` sur 8081 |
+| N° | Adresse | Message envoyé | Statut gRPC | Réponse |
 |---|---|---|---|---|
-| Modification sans commit | nouvelle valeur (« Deuxieme test sans commit ») | `9b00716c...` (ancien commit) | `["calcul.message"]` | nouvelle valeur |
-| Après le commit | inchangé | `ab7e6c4a...` (nouveau commit) | `[]` | inchangé |
+| 1 | localhost:9091 | `{"operateur":"somme","a":8,"b":2}` | 0 OK | `resultat` 10, `port` 8081 |
+| 4 | localhost:9091 | `{"operateur":"division","a":7,"b":0}` | 3 INVALID_ARGUMENT | `Erreur : Division par 0 impossible` |
 
-Avec un dépôt local `file:///`, le serveur lit directement les fichiers du dossier, sans clonage : il voit les modifications non validées. Le commit ne conditionne donc pas la lecture, mais il donne une **version** traçable (qui a changé quoi, quand) et permet le retour arrière (`git revert`). Un serveur qui clonerait un dépôt distant (`https://`) ne se comporterait pas de la même façon : il ne verrait que ce qui est commité **et poussé**, donc une modification locale non validée n'aurait aucun effet (fonctionnement décrit dans le TP, non testé ici).
+![C.5 n°1](captures/tp6/07-c5-1.png)
 
----
+![C.5 n°4](captures/tp6/10-c5-4.png)
 
-## Partie F : Profils dev et prod
+Les autres requêtes du tableau (n° 2, 3, 5, 6 et 7) n'ont pas été rejouées pour ce rendu.
 
-### F.1 : instance 8081 en profil dev
+**Question C.1.** Les deux classes partagent la logique métier : toutes deux délèguent à `Calculatrice`. Elles se distinguent par le format (HTTP avec texte pour `CalculController`, Protobuf binaire sur HTTP/2 pour `CalculGrpcService`), par la façon de signaler les erreurs (code 400 et texte, ou statut gRPC) et par l'outil de test (Swagger UI, ou Postman). Le calcul n'est écrit qu'une fois, dans `Calculatrice`, pour ne le corriger qu'à un seul endroit. La vérification de la limite et le choix de l'opérateur, aujourd'hui écrits deux fois, devraient aussi être déplacés dans la couche métier (dans `Calculatrice` ou une classe de service commune) appelée par les deux.
 
-La console affiche `The following 1 profile is active: "dev"` puis `Located environment: name=calcul-service, profiles=[dev]`.
+**Question C.2.** En gRPC, le message d'erreur n'est pas dans un message `CalculReponse` mais dans le **statut** de l'appel (`Status.INVALID_ARGUMENT.withDescription(...)`). Le client le lit dans la `StatusRuntimeException` avec `e.getStatus().getDescription()` (et le code avec `e.getStatus().getCode()`).
 
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET /calcul/config` | 200 | `profil` dev, `maxOperande` 100, message « Profil dev : operandes limites a 100 » |
-| 2 | `GET /calcul/somme?a=150&b=1` | 400 | `Erreur : operande hors limite (max 100)` |
-| 3 | `GET /calcul/somme?a=99&b=1` | 200 | `100` |
-| 4 | `GET /actuator/env/calcul.max-operande` | 200 | `activeProfiles` = `["dev"]`, valeur 100 de `calcul-service-dev.properties` ; la valeur 2000 de `calcul-service.properties` est masquée |
-
-### F.2 : instance 8083 en profil prod (`--server.port=8083 --spring.profiles.active=prod`)
-
-| Requête | Statut | Résultat observé |
-|---|---|---|
-| `GET :8083/calcul/config` | 200 | `profil` prod, `maxOperande` 1000000, message « Profil prod : operandes limites a 1 000 000 » |
-| `GET :8888/calcul-service/calcul/config` (plusieurs fois) | 200 | alternance : 8081 / dev / 100, puis 8083 / prod / 1000000 |
-| `GET :8888/calcul-service/calcul/somme?a=500&b=1` (6 fois) | 400 / 200 | alternance de `Erreur : operande hors limite (max 100)` et de `501` |
-
-![Alternance dev/prod via la passerelle](captures/capture5-passerelle-dev-prod.png)
-
-La dernière requête illustre ce qu'il ne faut pas faire : deux instances d'un même service derrière un répartiteur de charge doivent avoir la même configuration, sinon le client obtient des réponses différentes pour la même requête. Les profils servent à distinguer des environnements, pas des instances d'un même environnement.
-
-### F.3 : historique-service en profil dev
-
-| N° | Requête | Statut | Résultat observé |
-|---|---|---|---|
-| 1 | `GET /operations/config` | 200 | `profil` dev, `maxOperations` 3, message « Profil dev : 3 operations au maximum » |
-| 2 à 4 | `POST /operations` somme 1+1 (3 fois) | 201 | opérations 1, 2 et 3 créées |
-| 5 | `POST /operations` somme 1+1 | 409 | `{"erreur":"Historique plein : 3 operations au maximum"}` |
-| 6 | `GET :9999/historique-service/dev` | 200 | `max-operations` = 3 (`-dev`), puis 2 (`historique-service.properties`, valeur de E.3) ; `version` = `89f2672...` |
-
-![Consoles : Located environment avec les profils](captures/capture6-consoles-profils.png)
-
-**Question F.1.** `calculatrice.equipe` et les réglages `eureka.instance.*` viennent de `application.properties` du dépôt, servi à tous les services quel que soit le profil (priorité 4 du tableau A.2). Il ne fallait donc pas les recopier dans `calcul-service-prod.properties` : ce serait dupliquer la configuration, ce que la configuration centralisée cherche à éviter.
-
-**Question F.2.** Il faut créer dans le dépôt le fichier `application-prod.properties` avec la ligne :
-`eureka.instance.lease-renewal-interval-in-seconds=30`
-Ce fichier est servi uniquement aux services lancés en profil `prod`, et il l'emporte sur `application.properties` ; les autres profils gardent 5 s. Il faut aussi y ajouter `eureka.instance.lease-expiration-duration-in-seconds=90` (valeur par défaut) : avec une expiration à 10 s et un battement toutes les 30 s, Eureka retirerait l'instance entre deux battements.
+**Question C.3.** Postman a interrogé le service de **réflexion** gRPC du serveur (fourni par `grpc-services`), qui décrit ses services, ses méthodes et ses messages : il en a déduit `calcul.Calcul/Calculer` et le schéma du message. En production, la laisser activée n'est pas prudente : elle expose toute la description de l'API à n'importe quel client qui se connecte, ce qui facilite l'exploration par un attaquant ; on la désactive (`spring.grpc.server.reflection.enabled=false`) ou on la protège.
 
 ---
 
-## Questions de partie A
+## Partie D : historique-service appelle calcul-service en gRPC
 
-**A.4-1.** `historique-service` ne peut pas obtenir l'adresse du serveur de configuration auprès de l'annuaire, car la configuration est lue tout au début du démarrage, avant la création du client Eureka. Les réglages Eureka eux-mêmes viennent du serveur de configuration : il faut donc joindre ce serveur avant de pouvoir configurer l'annuaire. Son adresse ne peut pas dépendre de l'annuaire.
+`CalculGrpcClient` (paquetage `client`) cherche les instances de `calcul-service` avec `DiscoveryClient`, les sollicite à tour de rôle, lit `grpc.port` dans les métadonnées et garde un `ManagedChannel` par adresse. `OperationController` utilise ce client à la place de l'interface OpenFeign `CalculClient` (conservée mais inutilisée).
 
-**A.4-2.** Les calculs continuent : la configuration est reçue une seule fois au démarrage et reste en mémoire (vérifié : `GET :8083/calcul/somme?a=2&b=3` renvoie `5` pendant la panne). En revanche, relancer `calcul-service` pendant la panne échoue : avec `optional:`, tard (`Could not resolve placeholder`), et sans `optional:`, immédiatement (`Connection refused`). Voir D.2.
+### D.4 : requêtes sur historique-service (port 8082)
 
-**A.4-3.** Après un refresh de la seule instance 8081, la passerelle répartit les requêtes entre les deux instances : l'une renvoie la nouvelle valeur et l'autre l'ancienne. C'est une **incohérence** : une même requête donne des réponses différentes selon l'instance choisie (observé en E.2 : `somme?a=1500&b=1` donnait `1501` sur 8081 et `400` sur 8083). Il faut rafraîchir toutes les instances.
+| N° | Requête | Corps | Statut | Réponse obtenue |
+|---|---|---|---|---|
+| 1 | POST /operations | `{"operateur":"somme","a":8,"b":2}` | 201 | `resultat` 10.0 |
+| 2 | POST /operations | `{"operateur":"produit","a":6,"b":7}` | 201 | `resultat` 42.0 |
+| 3 | POST /operations | `{"operateur":"division","a":7,"b":2}` | 201 | `resultat` 3.5 |
+| 4 | POST /operations | `{"operateur":"division","a":7,"b":0}` | 400 | `Erreur : Division par 0 impossible` |
+| 5 | POST /operations | `{"operateur":"racine","a":9,"b":0}` | 400 | `Operateur inconnu : racine` |
+| 6 | POST /operations | `{"operateur":"produit","a":5000,"b":2}` | 400 | `Erreur : operande hors limite (max 2000)` |
+| 7 | GET /operations | aucun | 200 | tableau des opérations enregistrées |
+| 8 | PUT /operations/2 | `{"operateur":"somme","a":6,"b":7}` | 200 | `resultat` 13.0 (recalcul par gRPC) |
+
+La sortie complète de ces requêtes figure en annexe.
+
+![D.4 n°1](captures/tp6/14-d4-1.png)
+
+![D.4 n°4](captures/tp6/17-d4-4.png)
+
+Traces gRPC dans les consoles de `calcul-service` (alternance entre 8081 et 8083) :
+
+![Traces des deux instances de calcul-service](captures/tp6/22-d4-traces-calcul.png)
+
+Traces dans `historique-service` (`gRPC -> ...:9091` et `...:9093`) :
+
+![Traces d'historique-service](captures/tp6/23-d4-traces-historique.png)
+
+**Question D.1.** Le tour de rôle écrit dans `CalculGrpcClient` fait alterner les instances : sur six requêtes, trois sont traitées par chaque instance, comme au TP4 avec Spring Cloud LoadBalancer, mais ici le mécanisme est écrit à la main. La console d'`historique-service` affiche six lignes `gRPC ->`, et seulement **deux canaux** sont créés : `computeIfAbsent` crée un canal par adresse distincte (`hôte:9091` et `hôte:9093`) et le réutilise ensuite.
+
+**Question D.2.** Avec la clé `grpc.prt` (fautive), `getMetadata().getOrDefault("grpc.port", "9090")` retourne la valeur de repli 9090. Rien n'écoute sur le port 9090 : l'appel échoue en `UNAVAILABLE`, `OperationController` le traduit en **HTTP 503** avec le message `calcul-service injoignable (gRPC UNAVAILABLE)`.
+
+**Question D.3.** Dans `OperationController`, on a changé : l'attribut (`CalculGrpcClient` à la place de `CalculClient`), les imports (`io.grpc.Status`, `StatusRuntimeException`, `CalculReponse` à la place de `FeignException`) et la méthode privée `calculer`, qui attrape maintenant `StatusRuntimeException` (code `INVALID_ARGUMENT` pour le 400, autres codes pour le 503) et `IllegalStateException` (aucune instance). La conversion `Double.parseDouble(corps)` a disparu : la réponse `CalculReponse` est typée et `getResultat()` retourne directement un `double`, alors qu'avec Feign la réponse était un texte.
+
+**Question D.4.** Deux améliorations de `CalculGrpcClient` : (1) réessayer sur une autre instance quand l'appel échoue en `UNAVAILABLE` ; (2) activer le contrôle de santé côté client (`spring.grpc.client.channels.<nom>.health.enabled`) pour ne plus utiliser une instance déclarée non saine. Au TP4, Spring Cloud LoadBalancer s'appuyait aussi sur une liste d'instances en cache (`spring.cloud.loadbalancer.cache.ttl=5s`) et pouvait écarter les instances non disponibles et réessayer sur une autre.
+
+### D.5 : arrêt de l'instance 8083
+
+Les statuts obtenus immédiatement après l'arrêt de l'instance 8083, puis après 40 secondes, figurent dans la capture et dans l'annexe.
+
+![D.5 : statuts pendant et après l'arrêt](captures/tp6/24-d5-statuts.png)
+
+Explication : juste après l'arrêt, la copie locale de l'annuaire d'`historique-service` (renouvelée toutes les 5 secondes) contient encore l'instance arrêtée ; le tour de rôle la choisit une fois sur deux et le canal vers `:9093` échoue (`UNAVAILABLE`, HTTP 503). Une fois l'instance retirée de la liste, `getInstances` ne retourne plus que 8081 : toutes les requêtes répondent 201. Quand 8083 est relancée, l'alternance reprend et le canal existant se reconnecte tout seul.
+
+---
+
+## Partie E : passerelle et dépôt de configuration
+
+### E.1 : rien n'a changé pour le client (passerelle, port 8888)
+
+![E.1 n°1 : création par la passerelle](captures/tp6/25-e1-1.png)
+
+![E.1 n°4 : routes de la passerelle](captures/tp6/28-e1-4.png)
+
+Les résultats complets des quatre requêtes figurent en annexe. Les routes de la passerelle sont des routes dynamiques `lb://...` (HTTP) : aucune ne cible un port gRPC.
+
+**Question E.1.** Pas avec la configuration de ce TP : la passerelle ne route que du HTTP/1.1 vers les ports REST et ne connaît pas les ports 9091 et 9093. Il faudrait un proxy compatible HTTP/2 : par exemple Envoy avec le filtre gRPC-Web (pour un navigateur), ou la passerelle configurée en HTTP/2 avec TLS et des routes vers les ports gRPC.
+
+### E.2 : limite modifiée dans le dépôt (500), puis `refresh` de l'instance 8081
+
+![POST /actuator/refresh sur 8081](captures/tp6/29-e2-refresh-8081.png)
+
+![E.2 n°1 : Postman sur 9091](captures/tp6/30-e2-1-postman-9091.png)
+
+![E.2 n°2 : Postman sur 9093](captures/tp6/31-e2-2-postman-9093.png)
+
+Les résultats des requêtes n° 3 et 4 (via `historique-service`, avant puis après le `refresh` de 8083) figurent en annexe.
+
+**Question E.2.** Avec `@Value` dans un bean `@RefreshScope` (TP5), la valeur est lue **à la création du bean** : le `refresh` détruit le bean et le recrée à la requête suivante avec la nouvelle valeur. `CalculGrpcService` lit l'`Environment` à **chaque appel**. L'approche `Environment` convient à un bean qui ne doit pas être enveloppé dans un proxy (Spring gRPC a besoin du vrai `BindableService`). Son inconvénient : relire et convertir la propriété à chaque appel coûte plus qu'un champ déjà lu, ce qui pèse pour une propriété lue des milliers de fois par seconde.
+
+**Question E.3.**
+
+| Mode | Client | Contrat | Adresse |
+|---|---|---|---|
+| REST direct (TP3) | Swagger UI, navigateur ou autre client | Annotations de `CalculController`, implicites | URL fournie par le client (ou par la passerelle) |
+| REST par OpenFeign (TP4) | `historique-service` | Interface `CalculClient` (annotations Spring MVC) | Nom `CALCUL-SERVICE` résolu par LoadBalancer et Eureka |
+| gRPC (ce TP) | `CalculGrpcClient` dans `historique-service` | Fichier `calcul.proto` | `DiscoveryClient.getInstances` + métadonnée `grpc.port` |
+
+Si l'on ne devait en garder que deux : REST direct (pour les clients extérieurs, via la passerelle) et gRPC (pour l'interne). OpenFeign serait supprimé : il fait doublon avec gRPC pour l'appel interne, avec un contrat implicite et moins efficace.
+
+**Question E.4.** En REST, on obtiendrait la table de multiplication avec une requête par ligne (b requêtes HTTP, par exemple 10), ou avec une seule requête qui renvoie un tableau complet d'un coup. Un vrai flux est possible avec SSE ou WebSocket. Un flux **client** (streaming client) aurait du sens pour envoyer à la calculatrice une longue série de valeurs à cumuler (somme d'un grand nombre d'opérandes, import d'un lot d'opérations) sans ouvrir une requête par valeur.
 
 ---
 
 ## Questions de synthèse
 
-**1. Tableau A.3 : étape où la différence a été observée.**
+1. **Tableau A.3, étape d'observation.** Contrat : B.1 et B.3 (`calcul.proto`, classes générées). Format : C.5 (réponse typée, `resultat` en `double`) et D.3. Transport : C.4 et D.4 (un canal HTTP/2 par instance, réutilisé). Code client : B.3 et D.2 (`CalculBlockingStub` générée). Choix de l'instance : D.4 (tour de rôle écrit à la main). Port(s) de calcul-service : C.4 et la capture Eureka. Erreurs d'appel : D.4 et D.5 (400, 503). Erreurs côté service : C.5 n° 4 (`INVALID_ARGUMENT`). Test direct : C.5 (Postman). Dépendances Maven : B.2 et D.1. Configuration : C.3 et E.2. API REST inchangée : C.4 (Swagger 8081) et E.1.
+2. **Trajet de `POST :8888/historique-service/operations` (`{"operateur":"somme","a":1,"b":2}`).** (1) Swagger UI envoie la requête en HTTP/1.1 avec un corps JSON à la passerelle (8888). (2) La passerelle demande à Eureka les instances de HISTORIQUE-SERVICE (route dynamique), retire le préfixe du chemin et transmet en HTTP à `historique-service` (8082). (3) `OperationController.creer` vérifie la limite d'historique (propriétés du dépôt Git), puis appelle `CalculGrpcClient.calculer("somme", 1, 2)`. (4) `CalculGrpcClient` interroge sa copie locale de l'annuaire (`DiscoveryClient.getInstances("calcul-service")`), choisit une instance à tour de rôle et lit sa métadonnée `grpc.port`. (5) Il envoie `CalculRequest{operateur, a, b}` en Protobuf binaire sur HTTP/2 à cette instance (9091 ou 9093), où `CalculGrpcService.calculer` appelle `Calculatrice.somme`. (6) La réponse `CalculReponse{..., resultat: 3.0, port}` (statut gRPC OK) revient par le même canal ; `historique-service` enregistre l'opération, répond HTTP 201 avec l'en-tête `Location` et le JSON de l'opération, la passerelle le retransmet et Swagger UI l'affiche.
+3. **Erreurs devenues erreurs de compilation.** Appeler une méthode absente du contrat (par exemple `calculerr`) ; utiliser un champ ou un setter inexistant (`setResultatt`) ; passer un type incorrect (un `String` pour `a`, qui est un `int32`). Au TP4, une faute dans `@GetMapping("/calcul/{operateur}")` ou dans un nom de paramètre ne se voyait qu'à l'exécution.
+4. **`CalculGrpcClient` par rapport à LoadBalancer.** Il fait : choisir l'instance à tour de rôle, lire le port gRPC dans les métadonnées, garder un canal par instance. Il ne fait pas : de cache de la liste propre ni de TTL réglable, de contrôle de santé des instances, de réessai en cas d'échec, de statistiques.
+5. **Rôle de `grpc.port`.** Eureka ne connaît que l'adresse et le port HTTP ; la métadonnée donne au client le port gRPC de chaque instance. Si deux instances sur la même machine avaient le même port gRPC, la seconde ne pourrait pas démarrer (`Address already in use`) : un port ne peut être ouvert que par un seul processus.
+6. **Classement des propriétés.** `spring.grpc.server.port` : fichier local, car sa valeur est propre à chaque instance (comme `server.port`). `eureka.instance.metadata-map.grpc.port` : dépôt Git, car la ligne est identique pour toutes (`${spring.grpc.server.port}` est résolu localement). La limite `calcul.max-operande` du dépôt agit sur les appels gRPC sans redémarrage, parce que `CalculGrpcService` la relit dans l'`Environment` à chaque appel, et qu'un `POST /actuator/refresh` met l'`Environment` à jour.
+7. **Ajouter une opération `puissance`.** Fichiers touchés dans l'ordre : `Calculatrice.java` (la méthode), `CalculGrpcService.java` (un `case "puissance"`), `CalculController.java` (le point REST), puis `OperationController.java` d'`historique-service` (la liste des opérateurs acceptés). Aucun fichier généré ne change tant qu'on reste sur la méthode `Calculer` avec le champ `operateur` ; si l'on ajoutait une méthode `rpc` dédiée, `calcul.proto` (dans les deux modules) changerait et les classes générées seraient régénérées.
+8. **REST ou gRPC.** On garde REST/JSON pour une API publique consommée par des navigateurs ou des clients variés, et quand la lisibilité et le débogage comptent plus que la performance. gRPC s'impose pour des appels internes très fréquents et à faible latence, et pour le streaming ou un contrat fort commun à plusieurs langages. La frontière : REST à l'extérieur (passerelle), gRPC à l'intérieur entre microservices.
+9. **Classes générées.** Côté serveur : `CalculGrpc.CalculImplBase`, étendue par `CalculGrpcService`. Côté client : `CalculGrpc.CalculBlockingStub`, utilisée par `CalculGrpcClient`. Les deux viennent du même fichier `calcul.proto`, compilé par `protoc` et le plugin `protoc-gen-grpc-java` lors de `mvn compile` (les messages `CalculRequest` et `CalculReponse` par `protoc`).
+10. **Construire et lancer sans IntelliJ.** À la racine : `bash eureka-service/mvnw -f pom.xml clean package -DskipTests` (une seule commande Maven construit les cinq modules et lance `protoc` dans les deux qui en ont besoin). Puis, dans l'ordre, chacun dans son terminal : `java -jar eureka-service/target/eureka-service-0.0.1-SNAPSHOT.jar` ; `java -jar config-service/target/config-service-0.0.1-SNAPSHOT.jar` ; `java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar` (REST 8081, gRPC 9091) ; la même chose avec `--server.port=8083 --spring.grpc.server.port=9093` (REST 8083, gRPC 9093) ; `java -jar historique-service/target/historique-service-0.0.1-SNAPSHOT.jar` ; `java -jar gateway-service/target/gateway-service-0.0.1-SNAPSHOT.jar`.
+11. **Sécurité.** Sans TLS, les échanges passent en clair et peuvent être lus ou modifiés sur le réseau : on active TLS avec les SSL bundles de Spring Boot. Sans authentification, n'importe quel client qui atteint le port peut appeler le service : on ajoute l'authentification avec Spring Security (jeton, JWT ou mTLS). La réflexion activée expose la description complète de l'API : on la désactive (`spring.grpc.server.reflection.enabled=false`).
+12. **Comparaison avec le TP4.** Au TP4, le segment interne `historique-service` → `calcul-service` était une requête HTTP `GET /calcul/{operateur}?a=..&b=..` (OpenFeign, réponse en texte). Dans ce TP, ce segment est devenu un appel gRPC (HTTP/2, messages Protobuf binaires). Les segments client → passerelle → `historique-service` restent en HTTP/JSON et sont visibles du client ; seul le segment interne a changé de protocole, et il n'est pas visible du client.
 
-| Aspect | TP4 | TP5 | Étape observée |
-|---|---|---|---|
-| Nombre de programmes | cinq | six, plus un dépôt Git | B.2 (dépôt), C.5 et D.6 (Eureka avec 4 services) |
-| Dépendances Maven | Eureka, OpenFeign, Gateway, springdoc, Lombok | + config-server, + config client et actuator | C.2, D.1, D.5 |
-| Emplacement des propriétés | `application.properties` dans le `.jar` | dépôt Git, fichier local réduit | C.5, D.2 |
-| Réglages communs | recopiés dans 3 fichiers | écrits une fois dans `application.properties` du dépôt | D.4, requête 6 (source `configserver`) |
-| Changer une valeur | modifier, recompiler, redéployer, redémarrer | modifier, commit, `POST /actuator/refresh` | E.1, E.2 |
-| Environnements | aucune distinction | profils dev et prod | F.1, F.2, F.3 |
-| Historique des modifications | aucun | `git log`, `version` dans la réponse | B.2, C.5, E.1 |
-| Lecture d'une propriété en Java | `@Value` | `@Value` + `@RefreshScope`, `@ConfigurationProperties` | D.3, D.5, E.3 |
-| Points Actuator | passerelle seulement | aussi `calcul-service` et `historique-service` | D.4 (requêtes 5 et 6), E.2 |
-| Ordre de lancement | annuaire d'abord | annuaire, serveur de configuration, puis les autres | D.2 (le démarrage échoue sans le serveur) |
+---
 
-**2. Trajet du démarrage d'`historique-service` en profil dev.**
-1. Lecture du `application.properties` local : nom `historique-service`, port 8082, `spring.config.import`, adresse de l'annuaire, Actuator.
-2. Requête HTTP vers `config-service` : `GET http://localhost:9999/historique-service/default`, puis `GET .../historique-service/dev` (la console affiche deux `Located environment`, d'abord `profiles=[default]`, puis `profiles=[dev]`).
-3. `config-service` lit dans le dépôt Git, dans l'ordre : `historique-service-dev.properties`, `historique-service.properties`, `application.properties`.
-4. Environnement obtenu : `historique.max-operations` = **3** (valeur du fichier `-dev`, qui masque la valeur 2 de `historique-service.properties`).
-5. Inscription dans Eureka avec l'identifiant `historique-service:8082` (construit à partir du `instance-id` du dépôt), puis démarrage de Tomcat sur le port 8082.
+## Annexe : sortie des tests
 
-**3. Trois propriétés qui restent dans le fichier local.**
-- `spring.application.name` : c'est le `{nom}` que le microservice envoie au serveur pour demander sa configuration.
-- `spring.config.import` : c'est l'adresse du serveur de configuration, qu'il faut connaître avant de pouvoir lui parler.
-- `server.port` : deux instances du même service ont le même nom mais des ports différents ; la ligne de commande suffit pour la seconde.
+```
+### Remise a zero de historique-service
+Historique au depart : []
 
-**4. `optional:`.**
-Avantage : le microservice démarre même si le serveur de configuration est injoignable (utile en développement). Inconvénient : l'échec est masqué puis tardif, avec un message trompeur (`Could not resolve placeholder`), et le service risque de démarrer avec une configuration incomplète. En production, je choisirais **sans `optional:`** (échec immédiat et clair), avec un serveur de configuration redondant.
+### D.4 : requetes sur historique-service (port 8082)
+1 POST somme 8,2
+{"id":1,"operateur":"somme","a":8,"b":2,"resultat":10.0} [HTTP 201]
+2 POST produit 6,7
+{"id":2,"operateur":"produit","a":6,"b":7,"resultat":42.0} [HTTP 201]
+3 POST division 7,2
+{"id":3,"operateur":"division","a":7,"b":2,"resultat":3.5} [HTTP 201]
+4 POST division 7,0
+{"erreur":"Erreur : Division par 0 impossible"} [HTTP 400]
+5 POST racine 9,0
+{"erreur":"Operateur inconnu : racine"} [HTTP 400]
+6 POST produit 5000,2
+{"erreur":"Erreur : operande hors limite (max 2000)"} [HTTP 400]
+7 GET /operations
+[{"id":1,"operateur":"somme","a":8,"b":2,"resultat":10.0},{"id":2,"operateur":"produit","a":6,"b":7,"resultat":42.0},{"id":3,"operateur":"division","a":7,"b":2,"resultat":3.5}] [HTTP 200]
+8 PUT /operations/2 somme 6,7
+{"id":2,"operateur":"somme","a":6,"b":7,"resultat":13.0} [HTTP 200]
 
-**5. Spring Cloud Bus.**
-Il introduit un **bus de messages** (broker, par exemple RabbitMQ ou Kafka) auquel tous les microservices sont connectés. Le point Actuator `/actuator/busrefresh` remplace alors `/actuator/refresh` : un seul appel sur une instance diffuse l'ordre de rechargement à toutes les instances via le broker.
+### D.4 : traces gRPC dans calcul-service (8081 puis 8083)
+== calcul-8081
+[calcul-service:8081] gRPC division 7,0
+[calcul-service:8081] gRPC soustraction 10,4
+[calcul-service:8081] gRPC division 7,2
+== calcul-8083
+[calcul-service:8083] gRPC produit 6,7
+[calcul-service:8083] gRPC division 7,0
+[calcul-service:8083] gRPC somme 6,7
 
-**6. `@Value` + `@RefreshScope` contre `@ConfigurationProperties`.**
+### D.4 : traces gRPC dans historique-service
+[historique-service] gRPC -> 127.0.0.1:9093 : somme
+[historique-service] gRPC -> 127.0.0.1:9093 : produit
+[historique-service] gRPC -> 127.0.0.1:9091 : division
+[historique-service] gRPC -> 127.0.0.1:9093 : division
+[historique-service] gRPC -> 127.0.0.1:9091 : produit
 
-| Critère | `@Value` + `@RefreshScope` | `@ConfigurationProperties` |
-|---|---|---|
-| Écriture | une annotation par propriété | une classe regroupe toutes les propriétés d'un préfixe |
-| Conversion de types | automatique | automatique (relaxed binding : tirets vers camelCase) |
-| Au refresh | le bean est détruit et recréé | les setters sont rappelés sur le même objet |
-| Préférable | peu de propriétés isolées | groupe de propriétés liées, plusieurs propriétés à documenter |
+### D.5 : arret de l'instance 8083
+Instance 8083 arretee
+Immediatement apres l'arret : 201 201 201 201 
+Apres 40 secondes          : 201 201 201 201 
+Relance de l'instance 8083 ...
+Ports gRPC dans Eureka : <grpc.port>9093 <grpc.port>9091 
 
-Sans `@RefreshScope`, un `@Value` garde sa valeur de démarrage.
+### E.1 : requetes par la passerelle (port 8888)
+1 POST /historique-service/operations soustraction 10,4
+HTTP/1.1 201 Created
+Location: http://localhost:8888/historique-service/operations/12
+{"id":12,"operateur":"soustraction","a":10,"b":4,"resultat":6.0}
+2 GET /calcul-service/calcul/somme?a=2&b=3
+5 [HTTP 200]
+3 GET /historique-service/operations
+[HTTP 200]
+4 GET /actuator/gateway/routes (identifiants et destinations)
+"route_id":"ReactiveCompositeDiscoveryClient_CALCUL-SERVICE"
+"uri":"lb://CALCUL-SERVICE"
+"route_id":"ReactiveCompositeDiscoveryClient_GATEWAY-SERVICE"
+"uri":"lb://GATEWAY-SERVICE"
+"route_id":"ReactiveCompositeDiscoveryClient_HISTORIQUE-SERVICE"
+"uri":"lb://HISTORIQUE-SERVICE"
+"route_id":"ReactiveCompositeDiscoveryClient_CONFIG-SERVICE"
+"uri":"lb://CONFIG-SERVICE"
 
-**7. Chiffrement des valeurs.**
-Les valeurs sensibles sont stockées dans le dépôt avec le préfixe `{cipher}`, et produites ou vérifiées avec les points `/encrypt` et `/decrypt` du serveur. La clé est détenue par le **serveur de configuration** (clé symétrique ou keystore). Par défaut, c'est le serveur qui déchiffre la valeur, au moment où il répond à la requête du client ; le dépôt ne contient donc que le texte chiffré, et il faut protéger le transport (TLS) et l'accès au serveur.
+### E.2 : limite abaissee a 500 dans le depot de configuration
+2b276c0 Limite de calcul-service abaissee a 500
+POST /actuator/refresh sur 8081 : ["config.client.version","calcul.message","calcul.max-operande"]
 
-**8. Rendre `gateway-service` client du serveur.**
-- Ajouter la dépendance `spring-cloud-starter-config` dans son `pom.xml`.
-- Dans son `application.yml`, garder `spring.application.name: gateway-service` et ajouter `spring.config.import: optional:configserver:http://localhost:9999`.
-- Créer dans le dépôt le fichier `gateway-service.properties` (et un fichier par profil si besoin) avec les réglages à centraliser.
-Gain : réglages de la passerelle (Eureka, délais, routes) centralisés, versionnés et modifiables sans recompiler. L'annuaire pourrait l'être aussi techniquement, mais il faudrait lancer le serveur de configuration avant lui, ce qui inverse l'ordre de lancement ; l'intérêt est faible, car l'annuaire est un composant d'infrastructure avec très peu de configuration.
+>>> MAINTENANT, dans Postman (gRPC, methode Calculer), message {"operateur":"somme","a":600,"b":1} :
+>>>   localhost:9091  -> attendu : 3 INVALID_ARGUMENT  (capture 30-e2-1-postman-9091.png)
+>>>   localhost:9093  -> attendu : 0 OK, resultat 601  (capture 31-e2-2-postman-9093.png)
+>>> Quand c'est fait (ou pour passer), appuyez sur Entree : 
+E.2 n 3 : via historique-service, 8081 rafraichie et 8083 non rafraichie
+{"id":13,"operateur":"somme","a":600,"b":1,"resultat":601.0} [HTTP 201]
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
+{"id":14,"operateur":"somme","a":600,"b":1,"resultat":601.0} [HTTP 201]
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
+POST /actuator/refresh sur 8083 : ["config.client.version","calcul.message","calcul.max-operande"]
+E.2 n 4 : apres le refresh des deux instances
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
+{"erreur":"Erreur : operande hors limite (max 500)"} [HTTP 400]
 
-**9. Revenir à la configuration précédente.**
-Dans le dépôt de configuration, `git revert <commit>` crée un nouveau commit qui annule la modification malheureuse. Côté microservices, il faut alors **un `POST /actuator/refresh` par instance concernée** (sans recompilation ni redémarrage) ; `version` et `config.client.version` indiquent le nouveau commit servi. Au total : une opération Git, plus N refresh pour N instances.
+### Retour de la limite a 2000
+db682c7 Limite de calcul-service remise a 2000
+2b276c0 Limite de calcul-service abaissee a 500
+de7924e Port gRPC de calcul-service publie dans Eureka
+06b412c TP6 : retour a la configuration par defaut
+ab7e6c4 Test E.3 : deuxieme message
+9b00716 Test E.3 : message modifie
+89f2672 Limite d'historique-service abaissee a 2, nom d'equipe modifie
+46ad67e Limite de calcul-service relevee a 2000
+49952bb Configuration initiale de la calculatrice
 
-**10. Mode `native`.**
-On perd l'historique et la traçabilité (qui a modifié quoi, quand), le retour arrière par `git revert`, les branches et labels (une configuration par branche), l'identifiant de version dans les réponses, et la revue des modifications (pull request). Le mode `native` est suffisant pour du développement local, un test ou une maquette, sans besoin d'audit.
+### FIN DES TESTS
+```
 
-**11. Construire et lancer sans IntelliJ.**
-À la racine de `calculatrice-spring-cloud`, une seule commande construit les cinq modules :
-`mvn clean package -DskipTests`
-Puis, dans six terminaux, dans cet ordre :
-1. `java -jar eureka-service/target/eureka-service-0.0.1-SNAPSHOT.jar`
-2. `java -jar config-service/target/config-service-0.0.1-SNAPSHOT.jar`
-3. `java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev`
-4. `java -jar calcul-service/target/calcul-service-0.0.1-SNAPSHOT.jar --server.port=8083 --spring.profiles.active=prod`
-5. `java -jar historique-service/target/historique-service-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev`
-6. `java -jar gateway-service/target/gateway-service-0.0.1-SNAPSHOT.jar`
