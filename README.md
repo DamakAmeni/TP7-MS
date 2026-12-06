@@ -1,7 +1,7 @@
 # TP6 gRPC : Microservices « Calculatrice » avec gRPC et Protocol Buffers
 
 - **Matière** : Architecture MicroServices (MPSRCC1), Faculté des Sciences de Sfax
-- **Auteur** : Chtourou Nour & Damak Ameni
+- **Travail en binôme** : Ameni Damak et Nour Chtourou
 - **Versions** : Spring Boot 4.0.9, Spring Cloud 2025.1.4, Spring gRPC 1.0.3, Protobuf 4.33.4, gRPC Java 1.77.1
 - Le README du TP5 est conservé dans `README-TP5.md`.
 
@@ -138,7 +138,7 @@ Les statuts obtenus immédiatement après l'arrêt de l'instance 8083, puis apr�
 
 ![D.5 : statuts pendant et après l'arrêt](captures/tp6/24-d5-statuts.png)
 
-Explication : juste après l'arrêt, la copie locale de l'annuaire d'`historique-service` (renouvelée toutes les 5 secondes) contient encore l'instance arrêtée ; le tour de rôle la choisit une fois sur deux et le canal vers `:9093` échoue (`UNAVAILABLE`, HTTP 503). Une fois l'instance retirée de la liste, `getInstances` ne retourne plus que 8081 : toutes les requêtes répondent 201. Quand 8083 est relancée, l'alternance reprend et le canal existant se reconnecte tout seul.
+Résultat observé : les quatre requêtes envoyées immédiatement après l'arrêt, puis les quatre envoyées 40 secondes plus tard, ont toutes répondu 201 ; aucun 503 n'a été obtenu. Le 503 attendu (`UNAVAILABLE`) se produit quand la copie locale de l'annuaire d'`historique-service` contient encore l'instance arrêtée et que le tour de rôle la choisit. Avec les intervalles de 5 secondes du dépôt de configuration (`registry-fetch-interval-seconds=5`) et l'arrêt propre de l'instance, qui se désinscrit d'Eureka, cette fenêtre est très courte et n'a pas été observée ici. Une fois l'instance retirée de la liste, `getInstances` ne retourne plus que 8081. Après la relance de 8083, Eureka publie de nouveau les deux ports gRPC (9091 et 9093), et le canal existant se reconnecte tout seul.
 
 ---
 
@@ -150,7 +150,7 @@ Explication : juste après l'arrêt, la copie locale de l'annuaire d'`historique
 
 ![E.1 n°4 : routes de la passerelle](captures/tp6/28-e1-4.png)
 
-Les résultats complets des quatre requêtes figurent en annexe. Les routes de la passerelle sont des routes dynamiques `lb://...` (HTTP) : aucune ne cible un port gRPC.
+Les résultats complets des quatre requêtes figurent en annexe. Les quatre routes de la passerelle sont des routes dynamiques `lb://...` (HTTP) : aucune ne cible un port gRPC. La route de `calcul-service` affiche seulement, dans son champ `metadata`, la valeur `grpc.port` recopiée depuis Eureka : c'est une information sur l'instance, qui n'intervient pas dans le routage.
 
 **Question E.1.** Pas avec la configuration de ce TP : la passerelle ne route que du HTTP/1.1 vers les ports REST et ne connaît pas les ports 9091 et 9093. Il faudrait un proxy compatible HTTP/2 : par exemple Envoy avec le filtre gRPC-Web (pour un navigateur), ou la passerelle configurée en HTTP/2 avec TLS et des routes vers les ports gRPC.
 
