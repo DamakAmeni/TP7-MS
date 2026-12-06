@@ -29,6 +29,12 @@
     <properties>
         <java.version>17</java.version>
         <spring-cloud.version>2025.1.4</spring-cloud.version>
+        <!-- TP6 : Spring gRPC (ligne 1.0.x = Spring Boot 4.0) -->
+        <spring-grpc.version>1.0.3</spring-grpc.version>
+        <!-- Versions de protoc et du plugin gRPC lances par Maven
+             (les memes que celles fixees par le BOM Spring gRPC) -->
+        <protobuf.version>4.33.4</protobuf.version>
+        <grpc.version>1.77.1</grpc.version>
     </properties>
     <dependencies>
         <dependency>
@@ -70,6 +76,16 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- TP6 : serveur gRPC (Netty) demarre par Spring Boot sur spring.grpc.server.port -->
+        <dependency>
+            <groupId>org.springframework.grpc</groupId>
+            <artifactId>spring-grpc-server-spring-boot-starter</artifactId>
+        </dependency>
+        <!-- TP6 : reflexion (Postman decouvre les methodes) et service de sante gRPC -->
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-services</artifactId>
+        </dependency>
     </dependencies>
 
     <dependencyManagement>
@@ -78,6 +94,14 @@
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>
                 <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- TP6 : BOM Spring gRPC (versions de org.springframework.grpc, io.grpc, protobuf) -->
+            <dependency>
+                <groupId>org.springframework.grpc</groupId>
+                <artifactId>spring-grpc-dependencies</artifactId>
+                <version>${spring-grpc.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -111,6 +135,33 @@
                         </exclude>
                     </excludes>
                 </configuration>
+            </plugin>
+            <!-- TP6 : compile src/main/proto/*.proto en classes Java a chaque build -->
+            <plugin>
+                <groupId>io.github.ascopes</groupId>
+                <artifactId>protobuf-maven-plugin</artifactId>
+                <version>4.0.3</version>
+                <configuration>
+                    <!-- protoc : genere les classes des messages -->
+                    <protocVersion>${protobuf.version}</protocVersion>
+                    <!-- plugin gRPC : genere la classe du service (stubs) -->
+                    <binaryMavenPlugins>
+                        <binaryMavenPlugin>
+                            <groupId>io.grpc</groupId>
+                            <artifactId>protoc-gen-grpc-java</artifactId>
+                            <version>${grpc.version}</version>
+                            <!-- pas d'annotation @Generated (javax.annotation) -->
+                            <options>@generated=omit</options>
+                        </binaryMavenPlugin>
+                    </binaryMavenPlugins>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>generate</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>
