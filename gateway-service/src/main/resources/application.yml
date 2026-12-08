@@ -67,3 +67,5 @@ springdoc:
         url: /calcul-service/v3/api-docs
       - name: historique-service
         url: /historique-service/v3/api-docs
+      - name: assistant-service
+        url: /assistant-service/v3/api-docs
