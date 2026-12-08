@@ -3,9 +3,9 @@
 **Faculté des sciences de Sfax** – Département d'informatique et des Communications
 **Matière :** Architecture MicroServices – **Filière :** MPSRCC1 – **Année universitaire :** 2026-2027
 **Enseignantes :** Corinne Amel ZAYANI, Amal ABID
-**Étudiante :** <Nom Prénom>
+**Étudiante :** Chtourou Nour & Damak Ameni
 
-Ce TP ajoute à l'architecture Spring Cloud des TP4 à TP6 un agent IA, `assistant-service`. L'utilisateur écrit en français, un LLM (Gemini) choisit l'outil à appeler, et les microservices `calcul-service` et `historique-service`, devenus serveurs MCP, exécutent les calculs. Les README des TP5 et TP6 sont conservés dans `README-TP5.md` et `README-TP6.md`.
+Ce TP ajoute à l'architecture Spring Cloud des TP4 à TP6 un agent IA, `assistant-service`. L'utilisateur écrit en français, un LLM (Gemini) choisit l'outil à appeler, et les microservices `calcul-service` et `historique-service`, devenus serveurs MCP, exécutent les calculs.
 
 ## Sommaire
 1. Vue d'ensemble
